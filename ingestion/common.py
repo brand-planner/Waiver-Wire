@@ -58,7 +58,7 @@ def get_json(url: str, params: dict | None = None, headers: dict | None = None,
             time.sleep(wait)
 
 
-def raw_path(source: str, dataset: str, ext: str, ts: datetime) -> str:
+def raw_path(source: str, dataset: str, ext: str, ts: datetime, suffix: str = "") -> str:
     """Build the file path for one fetch.
 
     Example: sleeper/players/dt=2026-11-09/players_143005.jsonl
@@ -66,8 +66,11 @@ def raw_path(source: str, dataset: str, ext: str, ts: datetime) -> str:
     The dt=YYYY-MM-DD folder is a convention called "Hive partitioning".
     BigQuery understands it, so later it can read just one day's files
     instead of scanning everything.
+
+    The optional suffix keeps several files saved in the same second apart,
+    e.g. one per week during a backfill.
     """
-    return f"{source}/{dataset}/dt={ts:%Y-%m-%d}/{dataset}_{ts:%H%M%S}.{ext}"
+    return f"{source}/{dataset}/dt={ts:%Y-%m-%d}/{dataset}_{ts:%H%M%S}{suffix}.{ext}"
 
 
 def _write_bytes(path: str, data: bytes, content_type: str) -> str:
@@ -83,7 +86,7 @@ def _write_bytes(path: str, data: bytes, content_type: str) -> str:
 
 
 def save_records(source: str, dataset: str, records: list, ts: datetime,
-                 extra: dict | None = None) -> str:
+                 extra: dict | None = None, suffix: str = "") -> str:
     """Save a list of JSON records as newline-delimited JSON (one record per line).
 
     Each line is wrapped like this:
@@ -98,7 +101,8 @@ def save_records(source: str, dataset: str, records: list, ts: datetime,
     meta = {"_loaded_at": ts.isoformat(), **(extra or {})}
     lines = (json.dumps({**meta, "record": r}, separators=(",", ":")) for r in records)
     data = ("\n".join(lines) + "\n").encode("utf-8")
-    where = _write_bytes(raw_path(source, dataset, "jsonl", ts), data, "application/x-ndjson")
+    where = _write_bytes(raw_path(source, dataset, "jsonl", ts, suffix), data,
+                         "application/x-ndjson")
     print(f"  saved {len(records):>6} records -> {where}")
     return where
 
@@ -110,6 +114,12 @@ def save_parquet(source: str, dataset: str, df, ts: datetime) -> str:
     BigQuery loads it directly with no schema to define.
     """
     import polars as pl
+    # BigQuery can't load a Parquet column whose type is "null" (every value
+    # empty) or a categorical/enum type. Store those as plain text instead.
+    fix = [c for c, t in df.schema.items()
+           if t == pl.Null or isinstance(t, (pl.Categorical, pl.Enum))]
+    if fix:
+        df = df.with_columns([pl.col(c).cast(pl.Utf8) for c in fix])
     df = df.with_columns(pl.lit(ts).alias("_loaded_at"))
     buf = io.BytesIO()
     df.write_parquet(buf)
