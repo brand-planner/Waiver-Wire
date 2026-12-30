@@ -1,3 +1,0 @@
-# One X handle per line (with or without @). Lines starting with # are ignored.
-# Pick a few national NFL insiders plus beat reporters for teams you care about.
-# Every account adds cost, so start with 3-5.
